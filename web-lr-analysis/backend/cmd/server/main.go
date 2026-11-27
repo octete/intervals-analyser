@@ -26,6 +26,7 @@ func main() {
 	log.Fatal(s.ListenAndServe())
 }
 func analyse(w http.ResponseWriter, r *http.Request) {
+	// Cap the entire multipart request, including form fields and boundaries.
 	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
 	if err := r.ParseMultipartForm(maxUpload); err != nil {
 		problem(w, http.StatusBadRequest, "upload must be a multipart FIT file no larger than 25 MB")
@@ -41,6 +42,7 @@ func analyse(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "file must have a .fit extension")
 		return
 	}
+	// Missing form fields keep the analyzer's defaults.
 	o := analyzer.DefaultOptions()
 	for name, dst := range map[string]*float64{"leftCrankMM": &o.LeftCrankMM, "rightCrankMM": &o.RightCrankMM, "configuredCrankMM": &o.ConfiguredCrankMM, "powerBucketW": &o.PowerBucketW, "cadenceBucketRPM": &o.CadenceBucketRPM, "minDurationSeconds": &o.MinDurationSeconds, "minRegressionPowerW": &o.MinRegressionPowerW, "minRegressionCadenceRPM": &o.MinRegressionCadenceRPM} {
 		if v := r.FormValue(name); v != "" {
@@ -75,6 +77,7 @@ func analyse(w http.ResponseWriter, r *http.Request) {
 func security(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// Analysis responses contain data from the uploaded ride.
 		w.Header().Set("Cache-Control", "no-store")
 		if origin := os.Getenv("CORS_ORIGIN"); origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)

@@ -66,6 +66,8 @@ func (o Options) Validate() error {
 	return nil
 }
 
+// CorrectBalance scales each side by its crank length and returns the corrected
+// left percentage. The meter's configured length cancels in the ratio.
 func CorrectBalance(reportedLeft, leftMM, rightMM float64) float64 {
 	l := reportedLeft / 100 * leftMM
 	r := (1 - reportedLeft/100) * rightMM
@@ -74,6 +76,7 @@ func CorrectBalance(reportedLeft, leftMM, rightMM float64) float64 {
 
 func PowerBucket(power, size float64) int { return int(math.Floor(power / size)) }
 
+// Decode returns usable FIT records in timestamp order and counts skipped records.
 func Decode(r io.Reader) ([]Sample, int, error) {
 	fit, err := decoder.New(r).Decode()
 	if err != nil {
@@ -83,6 +86,8 @@ func Decode(r io.Reader) ([]Sample, int, error) {
 	samples := make([]Sample, 0, len(activity.Records))
 	skipped := 0
 	for _, rec := range activity.Records {
+		// FIT stores the percentage in the low seven bits. The high bit
+		// identifies it as the right-side share.
 		balance := uint8(rec.LeftRightBalance)
 		if rec.Power == basetype.Uint16Invalid || rec.Cadence == basetype.Uint8Invalid || rec.Timestamp.IsZero() || rec.LeftRightBalance == typedef.LeftRightBalanceInvalid || balance&uint8(typedef.LeftRightBalanceRight) == 0 {
 			skipped++
@@ -102,10 +107,13 @@ func Decode(r io.Reader) ([]Sample, int, error) {
 	return samples, skipped, nil
 }
 
+// Analyse builds a report from samples in timestamp order.
 func Analyse(fileName string, samples []Sample, skipped int, o Options) (Report, error) {
 	if err := o.Validate(); err != nil {
 		return Report{}, err
 	}
+	// Estimate time from the gap to the next usable sample. Use the median
+	// of gaps up to 30 seconds for longer gaps, duplicates, and the last sample.
 	durations := make([]float64, len(samples))
 	var ds []float64
 	for i := 0; i+1 < len(samples); i++ {
@@ -131,6 +139,7 @@ func Analyse(fileName string, samples []Sample, skipped int, o Options) (Report,
 		power, reported, corrected []float64
 		duration                   float64
 	}
+	// The table groups by recorded power. Heatmap cells also group by cadence.
 	bs := map[int]*acc{}
 	type key struct{ p, c int }
 	hs := map[key]*acc{}
@@ -164,6 +173,8 @@ func Analyse(fileName string, samples []Sample, skipped int, o Options) (Report,
 		keys = append(keys, k)
 	}
 	sort.Ints(keys)
+	// Suppression only affects displayed buckets and cells. The ride totals
+	// still include all usable samples, and regression has its own filters.
 	for _, k := range keys {
 		a := bs[k]
 		if len(a.power) < o.MinSamples || a.duration < o.MinDurationSeconds {
@@ -225,6 +236,8 @@ func stddev(v []float64) float64 {
 }
 
 func regression(samples []Sample, corrected bool, o Options) *Regression {
+	// Centre the predictors so the intercept is the fitted left share at
+	// 200 W and 85 rpm. Slopes are in percentage points per 100 W or 10 rpm.
 	const rp, rc = 200.0, 85.0
 	var rows [][3]float64
 	var ys []float64
@@ -242,6 +255,7 @@ func regression(samples []Sample, corrected bool, o Options) *Regression {
 	if len(rows) < 4 {
 		return nil
 	}
+	// Accumulate XᵀX and Xᵀy for the unweighted least-squares fit.
 	var a [3][3]float64
 	var b [3]float64
 	for i, x := range rows {
@@ -269,6 +283,8 @@ func regression(samples []Sample, corrected bool, o Options) *Regression {
 	}
 	return &Regression{coef[0], coef[1], coef[2], r2, math.Sqrt(se / float64(len(rows))), rp, rc, len(rows)}
 }
+// solve3 uses Gauss-Jordan elimination with partial pivoting. A near-zero
+// pivot indicates the model coefficients cannot be estimated reliably.
 func solve3(a [3][3]float64, b [3]float64) ([3]float64, bool) {
 	for p := 0; p < 3; p++ {
 		best := p
